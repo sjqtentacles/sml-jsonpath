@@ -18,7 +18,7 @@ JSONDIR    := lib/github.com/sjqtentacles/sml-json
 PARSEC     := $(JSONDIR)/lib/github.com/sjqtentacles/sml-parsec
 TEST_MLB   := test/sources.mlb
 SRCS       := $(wildcard $(PARSEC)/*.sml $(PARSEC)/*.sig $(PARSEC)/*.mlb) \
-              $(wildcard $(JSONDIR)/src/*.sml $(JSONDIR)/src/*.mlb) \
+              $(wildcard $(JSONDIR)/src/*.sig $(JSONDIR)/src/*.sml $(JSONDIR)/src/*.mlb) \
               $(wildcard src/*.sml src/*.sig src/*.mlb) \
               $(wildcard test/*.sml) $(TEST_MLB)
 
@@ -42,7 +42,7 @@ test: $(BIN)/test-mlton
 # its own. Load the vendored sml-parsec first (canonical parsec.mlb order), then
 # the sml-json sources, then the JSONPath engine, then the test driver.
 poly test-poly:
-	printf 'use "$(PARSEC)/stream.sig";\nuse "$(PARSEC)/parsec.sig";\nuse "$(PARSEC)/parsecfn.sml";\nuse "$(PARSEC)/charstream.sml";\nuse "$(PARSEC)/charparseccore.sml";\nuse "$(PARSEC)/charparsec.sig";\nuse "$(PARSEC)/charparsec.sml";\nuse "$(PARSEC)/expr.sig";\nuse "$(PARSEC)/exprfn.sml";\nuse "$(PARSEC)/charexpr.sml";\nuse "$(PARSEC)/tokenstream.sml";\nuse "$(JSONDIR)/src/json.sml";\nuse "$(JSONDIR)/src/jsonPretty.sml";\nuse "src/jsonpath.sig";\nuse "src/jsonpath.sml";\nuse "test/harness.sml";\nuse "test/test.sml";\nuse "test/entry.sml";\nuse "test/main.sml";\n' | $(POLY) -q --error-exit
+	printf 'use "$(PARSEC)/stream.sig";\nuse "$(PARSEC)/parsec.sig";\nuse "$(PARSEC)/parsecfn.sml";\nuse "$(PARSEC)/charstream.sml";\nuse "$(PARSEC)/charparseccore.sml";\nuse "$(PARSEC)/charparsec.sig";\nuse "$(PARSEC)/charparsec.sml";\nuse "$(PARSEC)/expr.sig";\nuse "$(PARSEC)/exprfn.sml";\nuse "$(PARSEC)/charexpr.sml";\nuse "$(PARSEC)/tokenstream.sml";\nuse "$(JSONDIR)/src/json.sig";\nuse "$(JSONDIR)/src/json.sml";\nuse "$(JSONDIR)/src/jsonPretty.sml";\nuse "src/jsonpath.sig";\nuse "src/jsonpath.sml";\nuse "test/harness.sml";\nuse "test/test.sml";\nuse "test/entry.sml";\nuse "test/main.sml";\n' | $(POLY) -q --error-exit
 
 all-tests: test test-poly
 

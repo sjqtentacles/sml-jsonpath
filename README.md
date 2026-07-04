@@ -10,8 +10,11 @@ dependencies, and **deterministic** — byte-identical under both
 
 ## Status
 
-- 34 assertions, green on MLton and Poly/ML.
+- 38 assertions, green on MLton and Poly/ML.
 - Anchored on the canonical JSONPath "bookstore" document and consensus queries.
+- Integers are arbitrary precision (`JInt` carries an `IntInf.int`): a large
+  literal is selected losslessly and identically under MLton (fixed-width
+  default `int`) and Poly/ML, instead of overflowing MLton's 32-bit `int`.
 - Vendors `sml-json` (which bundles `sml-parsec`) — Layout B, builds standalone.
 
 ## Supported grammar
@@ -146,6 +149,9 @@ the JSONPath consensus behaviour on the bookstore document. Highlights:
 - **Recursive descent:** `$..author`, `$.store..price`, `$..*` (27 nodes).
 - **Filters:** comparisons (`<`, `<=`, `>=`, `>`, `==`, `!=`) and existence
   (`$..book[?(@.isbn)]`).
+- **Large integers:** a document with values past 2^31 (e.g. `1700000000000`
+  and a 30-digit integer) is queried and compared against the exact `IntInf`,
+  proving lossless, overflow-free selection.
 
 ## License
 

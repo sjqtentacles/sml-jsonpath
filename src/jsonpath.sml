@@ -69,8 +69,13 @@ struct
         val t = trim s
         val sml = String.translate (fn #"-" => "~" | c => str c) t
       in
-        case Int.fromString sml of
-            SOME n => n
+        (* Parse via `IntInf` and bound to the portable signed-32-bit range so
+           an oversized index/bound is rejected identically on both compilers
+           rather than raising `Overflow` under MLton's 32-bit `int`. *)
+        case IntInf.fromString sml of
+            SOME n => if n >= ~2147483648 andalso n <= 2147483647
+                      then IntInf.toInt n
+                      else raise SyntaxError ("integer out of range: " ^ s)
           | NONE => raise SyntaxError ("expected an integer, got: " ^ s)
       end
 
@@ -147,7 +152,12 @@ struct
             else if isRealLit then
               (case Real.fromString sml of SOME r => JReal r | NONE => JStr tok)
             else
-              (case Int.fromString sml of SOME n => JInt n | NONE => JStr tok)
+              (* `JInt` carries an `IntInf.int` (arbitrary precision), so we parse
+                 the integer literal with `IntInf.fromString`. This is lossless
+                 for any size and never raises `Overflow` -- a plain
+                 `Int.fromString` would overflow under MLton's fixed-width
+                 default `int` (32-bit) on a literal past ~2^31. *)
+              (case IntInf.fromString sml of SOME n => JInt n | NONE => JStr tok)
       in (OpLit lit, rest) end
 
   fun parseOperand cs =
@@ -313,7 +323,9 @@ struct
                            | NONE => [])
            | _ => [])
 
-  fun toNum (JInt n) = SOME (Real.fromInt n)
+  (* `n` is an `IntInf.int` (= `LargeInt.int`), so widen it to `real` with
+     `Real.fromLargeInt` rather than `Real.fromInt`. *)
+  fun toNum (JInt n) = SOME (Real.fromLargeInt n)
     | toNum (JReal r) = SOME r
     | toNum _ = NONE
 

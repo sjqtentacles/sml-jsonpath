@@ -41,15 +41,33 @@ struct
 
   val doc = parse bookstoreSrc
 
+  (* ---- large-integer fixture ----
+     Two integers past the 32-bit range so a naive machine-`int` parser would
+     overflow under MLton (fixed-width default `int`, 32-bit): a millisecond-ish
+     timestamp (1700000000000, > 2^31) and a 30-digit integer. Since `JInt` now
+     carries an `IntInf.int` (arbitrary precision), both must round-trip through
+     a JSONPath query losslessly and identically on MLton and Poly/ML. *)
+  val bigTimestamp : IntInf.int = 1700000000000
+  val big30 : IntInf.int = valOf (IntInf.fromString "123456789012345678901234567890")
+
+  val bigIntSrc = String.concat
+    [ "{ \"events\": [",
+      "    { \"id\": 1, \"ts\": 1700000000000 },",
+      "    { \"id\": 2, \"ts\": 123456789012345678901234567890 }",
+      "  ] }" ]
+
+  val bigDoc = parse bigIntSrc
+
   (* ---- json equality (JReal compared within a small tolerance) ---- *)
   fun jsonEq (a, b) =
       case (a, b) of
           (J.JNull, J.JNull) => true
         | (J.JBool x, J.JBool y) => x = y
-        | (J.JInt x, J.JInt y) => x = y
+        | (J.JInt x, J.JInt y) => x = y  (* IntInf is an eqtype: exact, lossless *)
         | (J.JReal x, J.JReal y) => Real.abs (x - y) < 1E~9
-        | (J.JInt x, J.JReal y) => Real.abs (Real.fromInt x - y) < 1E~9
-        | (J.JReal x, J.JInt y) => Real.abs (x - Real.fromInt y) < 1E~9
+        (* JInt payloads are `IntInf.int`, so widen with `Real.fromLargeInt`. *)
+        | (J.JInt x, J.JReal y) => Real.abs (Real.fromLargeInt x - y) < 1E~9
+        | (J.JReal x, J.JInt y) => Real.abs (x - Real.fromLargeInt y) < 1E~9
         | (J.JStr x, J.JStr y) => x = y
         | (J.JArr xs, J.JArr ys) => listEq (xs, ys)
         | (J.JObj xs, J.JObj ys) => memEq (xs, ys)
@@ -123,6 +141,13 @@ struct
                  (strs (q "$.store.book[-1].author") = ["J. R. R. Tolkien"])
       val () = check "$.store.book[10] -> [] (out of range)"
                  (jsonListEq (q "$.store.book[10]", []))
+      (* An oversized index must raise the library's SyntaxError, never a raw
+         Overflow: the old `Int.fromString` overflowed under MLton's 32-bit int
+         (Poly/ML's 63-bit int silently accepted it, then returned []) -- a crash
+         and a cross-compiler divergence. Now bounded, both raise SyntaxError. *)
+      val () = check "oversized index raises SyntaxError, not Overflow"
+                 ((q "$.store.book[99999999999]"; false)
+                    handle P.SyntaxError _ => true | _ => false)
 
       (* ---------- slice ---------- *)
       val () = section "slice selectors"
@@ -181,6 +206,24 @@ struct
         in check "compile + queryPath matches query"
                  (jsonListEq (P.queryPath p doc, q "$.store.book[*].author"))
         end
+
+      (* ---------- large integers (lossless, arbitrary precision) ---------- *)
+      val () = section "large integers"
+      val () = check "$.events[*].ts selects both large integers (in order, as JInt)"
+                 (jsonListEq (P.query "$.events[*].ts" bigDoc,
+                              [J.JInt bigTimestamp, J.JInt big30]))
+      val () = check "$.events[0].ts -> 1700000000000 exactly (> 2^31, no overflow)"
+                 (case P.query "$.events[0].ts" bigDoc of
+                      [J.JInt n] => n = bigTimestamp
+                    | _ => false)
+      val () = check "$.events[1].ts -> 30-digit integer exactly (arbitrary precision)"
+                 (case P.query "$.events[1].ts" bigDoc of
+                      [J.JInt n] => n = big30
+                    | _ => false)
+      val () = check "large-int filter $.events[?(@.ts==1700000000000)] selects id 1"
+                 (case P.query "$.events[?(@.ts==1700000000000)].id" bigDoc of
+                      [J.JInt n] => n = (1 : IntInf.int)
+                    | _ => false)
 
       (* ---------- syntax errors ---------- *)
       val () = section "syntax errors"
