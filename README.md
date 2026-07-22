@@ -1,5 +1,7 @@
 # sml-jsonpath
 
+[![CI](https://github.com/sjqtentacles/sml-jsonpath/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-jsonpath/actions/workflows/ci.yml)
+
 A JSONPath query engine in pure Standard ML, evaluating
 [Goessner-style](https://goessner.net/articles/JsonPath/) / JSONPath-consensus
 expressions over the `Json.json` AST from
