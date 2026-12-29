@@ -19,7 +19,11 @@
    `@[n]`, dotted/bracketed chains) or a literal (number / "string" / true /
    false / null) using `==`, `!=`, `<`, `<=`, `>`, `>=`; a bare relative path
    (e.g. `?(@.isbn)`) is an existence test. Numeric comparisons coerce
-   `JInt`/`JReal`; string comparisons are lexicographic.
+   `JInt`/`JReal` and are exact; string comparisons are lexicographic. Anything
+   else inside a filter (`&&`, `!`, `$`, bare words) is a `SyntaxError`.
+
+   Quoted names and strings take the RFC 9535 escapes: \b \f \n \r \t \/ \\
+   \uXXXX, and \ before the enclosing quote.
 
    Evaluation is pure and deterministic: the same path and document yield the
    same node list, byte-identically under MLton and Poly/ML. *)
