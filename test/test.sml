@@ -337,6 +337,10 @@ struct
 
       (* ---------- strings and names ---------- *)
       val () = section "quoted strings and non-ASCII names"
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = check "2^63 written as a real equals 2^63"
+                 (ints "$[?(@==9223372036854775808.0)]" "[9223372036854775808, 4611686018427387904]"
+                  = [9223372036854775808])
       fun member (k, path) =
           check ("member by " ^ path)
             ((case P.query path (J.JObj [("other", J.JNull), (k, J.JInt 7)]) of

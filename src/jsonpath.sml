@@ -183,6 +183,30 @@ struct
             end
         | _ => (rev acc, cs)
 
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
   (* A number token, or NONE. Besides JSON numbers this takes a leading '+',
      leading zeros, and a '.' with digits on one side only. Integers of any size
      stay exact; a value beyond the range of `real` reads as an infinity. *)
@@ -208,7 +232,7 @@ struct
           | cap ds = if length ds > 9 then "999999999" else implode ds
         fun real ep =
             Option.map JReal
-              (Real.fromString
+              (realFromString
                  (sgn ^ whole ^ (if null fp then "" else "." ^ implode fp) ^ ep))
       in
         if null ip andalso null fp then NONE
