@@ -246,13 +246,17 @@ struct
       val () = rejects "$..book[?(@.price<10 10)]"
       val () = rejects "$..book[?(!@.isbn)]"
       val () = rejects "$..book[?(@.price<$.max)]"
-      val () = rejects "$..book[?(@.category==fiction)]"
+      val () = rejects "$..book[?(fiction)]"
+      val () = rejects "$..book[?(@.category==length(@))]"
+      val () = rejects "$..book[?(@.category==fiction&&@.isbn)]"
       val () = rejects "$..book[?(@.price<)]"
       val () = rejects "$..book[?()]"
       val () = rejects "$..book[?(@.price==8.95abc)]"
       val () = rejects "$..book[?(@.price==~1)]"
-      val () = rejects "$..book[?(@.price==01)]"
-      val () = rejects "$..book[?(@.price<1e999)]"
+      val () = rejects "$..book[?(@.price<.)]"
+      val () = rejects "$..book[?(@.price<1e)]"
+      val () = rejects "$..book[?(@.price<1.2.3)]"
+      val () = rejects "$..book[?(@.price<--1)]"
       val () = rejects "$..book[?(@.a[0:1]==1)]"
       val () = rejects "$..book[?(@.isbn)"
       val () = rejects "$..book[?(@.isbn))]"
@@ -268,6 +272,28 @@ struct
                  (length (q "$..book[ 1 ]") = 1 andalso length (q "$..book[ 0 : 2 ]") = 2)
       val () = check "number literal with fraction and exponent"
                  (length (q "$..book[?(@.price<1.0e+1)]") = 2)
+
+      (* ---------- lenient forms that have always worked ---------- *)
+      val () = section "bare words and lenient numbers"
+      fun hits s = length (q ("$..book[?(" ^ s ^ ")]")) handle P.SyntaxError _ => ~1
+      val () = checkInt "bare word on the right" (3, hits "@.category==fiction")
+      val () = checkInt "bare word on the left" (3, hits "fiction == @.category")
+      val () = checkInt "bare word with !=" (1, hits "@.category!=fiction")
+      val () = checkInt "quoted literal alone" (4, hits "'x'")
+      val () = checkInt "+10" (2, hits "@.price<+10")
+      val () = checkInt "010" (2, hits "@.price<010")
+      val () = checkInt "10." (2, hits "@.price<10.")
+      val () = checkInt ".5" (4, hits "@.price>.5")
+      val () = checkInt "-.5" (4, hits "@.price>-.5")
+      val () = checkInt "8.95" (1, hits "@.price==8.95")
+      val () = checkInt "895e-2" (1, hits "@.price==895e-2")
+      val () = checkInt "1e999 is above every price" (4, hits "@.price<1e999")
+      val () = checkInt "-1e999 is below every price" (4, hits "@.price>-1e999")
+      val () = checkInt "exponent too large for an int" (4, hits "@.price<1e99999999999999999999")
+      val () = checkInt "exponent too small for an int" (4, hits "@.price>1e-99999999999999999999")
+      val () = check "[+1] and [+0:+2]"
+                 ((length (q "$.store.book[+1]") = 1 andalso length (q "$.store.book[+0:+2]") = 2)
+                  handle P.SyntaxError _ => false)
 
       (* ---------- numbers ---------- *)
       val () = section "numeric comparison is exact"

@@ -63,13 +63,14 @@ struct
           | go [] acc = (implode (rev acc), [])
       in go cs [] end
 
-  (* Parse an integer literal with an optional leading '-' (JSONPath uses '-1';
-     SML's Int.fromString wants '~1'). *)
+  (* Parse an integer literal with an optional leading '-' or '+' (JSONPath uses
+     '-1'; SML's Int.fromString wants '~1'). *)
   fun strToInt s =
       let
         fun bad () = raise SyntaxError ("expected an integer, got: " ^ s)
         val (sign, digits) = case explode (trim s) of
                                  #"-" :: cs => ("~", cs)
+                               | #"+" :: cs => ("", cs)
                                | cs => ("", cs)
         (* `IntInf.fromString` alone would accept any text after the digits *)
         val () = if not (null digits) andalso List.all Char.isDigit digits
@@ -182,7 +183,58 @@ struct
             end
         | _ => (rev acc, cs)
 
-  (* a number / true / false / null literal, in JSON syntax *)
+  (* A number token, or NONE. Besides JSON numbers this takes a leading '+',
+     leading zeros, and a '.' with digits on one side only. Integers of any size
+     stay exact; a value beyond the range of `real` reads as an infinity. *)
+  fun parseNumber tok =
+      let
+        fun digits cs =
+            let fun go (c :: rest) acc =
+                      if Char.isDigit c then go rest (c :: acc) else (rev acc, c :: rest)
+                  | go [] acc = (rev acc, [])
+            in go cs [] end
+        fun sign (#"-" :: cs) = ("~", cs)
+          | sign (#"+" :: cs) = ("", cs)
+          | sign cs = ("", cs)
+        val (sgn, cs1) = sign (explode tok)
+        val (ip, cs2) = digits cs1
+        val (dot, (fp, cs3)) = case cs2 of
+                                   #"." :: cs => (true, digits cs)
+                                 | _ => (false, ([], cs2))
+        val whole = if null ip then "0" else implode ip
+        (* Poly/ML 5.7.1 raises Overflow from Real.fromString when the exponent
+           does not fit an `int`; nine digits are already far out of range. *)
+        fun cap (#"0" :: (rest as _ :: _)) = cap rest
+          | cap ds = if length ds > 9 then "999999999" else implode ds
+        fun real ep =
+            Option.map JReal
+              (Real.fromString
+                 (sgn ^ whole ^ (if null fp then "" else "." ^ implode fp) ^ ep))
+      in
+        if null ip andalso null fp then NONE
+        else
+          case cs3 of
+              [] => if dot then real "e0"
+                    else Option.map JInt (IntInf.fromString (sgn ^ whole))
+            | c :: cs =>
+                if c <> #"e" andalso c <> #"E" then NONE
+                else
+                  let val (esgn, cs4) = sign cs
+                  in case digits cs4 of
+                         (ds as _ :: _, []) => real ("e" ^ esgn ^ cap ds)
+                       | _ => NONE
+                  end
+      end
+
+  (* A bare word, as in `@.category==fiction`, stands for that string. *)
+  fun isWord tok =
+      case explode tok of
+          [] => false
+        | c :: cs =>
+            isNameChar c andalso not (Char.isDigit c) andalso c <> #"-"
+            andalso List.all (fn c => isNameChar c orelse c = #".") cs
+
+  (* a number / true / false / null / bare word literal *)
   fun parseLiteral cs =
       let
         fun stop c =
@@ -193,16 +245,15 @@ struct
               else go rest (c :: acc)
           | go [] acc = (implode (rev acc), [])
         val (tok, rest) = go cs []
-        fun bad () = raise SyntaxError ("filter: expected a value, got: " ^ tok)
-        (* The JSON parser checks the whole token, keeps integers of any size
-           exact, and never raises `Overflow`. *)
         val lit =
-            case Json.parseJson tok of
-                CharParsec.Ok (JStr _) => bad ()
-              | CharParsec.Ok (JArr _) => bad ()
-              | CharParsec.Ok (JObj _) => bad ()
-              | CharParsec.Ok v => v
-              | CharParsec.Err _ => bad ()
+            if tok = "true" then JBool true
+            else if tok = "false" then JBool false
+            else if tok = "null" then JNull
+            else if isWord tok then JStr tok
+            else
+              case parseNumber tok of
+                  SOME n => n
+                | NONE => raise SyntaxError ("filter: expected a value, got: " ^ tok)
       in (OpLit lit, rest) end
 
   fun parseOperand cs =
@@ -236,10 +287,18 @@ struct
               | [] => raise SyntaxError "unbalanced parentheses in filter"
               | c :: _ =>
                   raise SyntaxError ("unexpected character '" ^ str c ^ "' in filter")
-        val (left, cs1) = parseOperand (dropSpaces cs)
+        val start = dropSpaces cs
+        val (left, cs1) = parseOperand start
+        (* a bare word is an operand of a comparison, not a test by itself *)
+        fun checkTest () =
+            case (left, start) of
+                (OpLit (JStr s), c :: _) =>
+                  if c = #"'" orelse c = #"\"" then ()
+                  else raise SyntaxError ("filter: bare word without a comparison: " ^ s)
+              | _ => ()
       in
         case parseOp (dropSpaces cs1) of
-            NONE => (FExists left, close cs1)
+            NONE => (checkTest (); (FExists left, close cs1))
           | SOME (operator, cs2) =>
               let val (right, cs3) = parseOperand (dropSpaces cs2)
               in (FCmp (left, operator, right), close cs3) end
