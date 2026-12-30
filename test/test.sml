@@ -233,6 +233,152 @@ struct
                  (fn () => P.query "$.store.book[0" doc)
       val () = checkRaises "empty path raises SyntaxError"
                  (fn () => P.query "" doc)
+
+      (* ---------- rejected instead of misread ---------- *)
+      val () = section "unsupported syntax is a SyntaxError"
+      fun rejects s =
+          check (s ^ " raises SyntaxError")
+            ((ignore (P.compile s); false) handle P.SyntaxError _ => true | _ => false)
+      val () = rejects "$..book[?(@.price<10 && @.category=='fiction')]"
+      val () = rejects "$..book[?(@.isbn && @.price)]"
+      val () = rejects "$..book[?(@..price)]"
+      val () = rejects "$..book[?(@.isbn = 'x')]"
+      val () = rejects "$..book[?(@.price<10 10)]"
+      val () = rejects "$..book[?(!@.isbn)]"
+      val () = rejects "$..book[?(@.price<$.max)]"
+      val () = rejects "$..book[?(fiction)]"
+      val () = rejects "$..book[?(@.category==length(@))]"
+      val () = rejects "$..book[?(@.category==fiction&&@.isbn)]"
+      val () = rejects "$..book[?(@.price<)]"
+      val () = rejects "$..book[?()]"
+      val () = rejects "$..book[?(@.price==8.95abc)]"
+      val () = rejects "$..book[?(@.price==~1)]"
+      val () = rejects "$..book[?(@.price<.)]"
+      val () = rejects "$..book[?(@.price<1e)]"
+      val () = rejects "$..book[?(@.price<1.2.3)]"
+      val () = rejects "$..book[?(@.price<--1)]"
+      val () = rejects "$..book[?(@.a[0:1]==1)]"
+      val () = rejects "$..book[?(@.isbn)"
+      val () = rejects "$..book[?(@.isbn))]"
+      val () = rejects "$.store.book[0,1]"
+      val () = rejects "$.store.book[1abc]"
+      val () = rejects "$.store.book[~1]"
+      val () = rejects "$.store.book[-]"
+      val () = rejects "$.store.book[0:1x]"
+      val () = rejects "$.store.book[]"
+      val () = check "spaces around a filter and its operands"
+                 (length (q "$..book[ ?( @.price < 10 ) ]") = 2)
+      val () = check "spaces around an index and slice bounds"
+                 (length (q "$..book[ 1 ]") = 1 andalso length (q "$..book[ 0 : 2 ]") = 2)
+      val () = check "number literal with fraction and exponent"
+                 (length (q "$..book[?(@.price<1.0e+1)]") = 2)
+
+      (* ---------- lenient forms that have always worked ---------- *)
+      val () = section "bare words and lenient numbers"
+      fun hits s = length (q ("$..book[?(" ^ s ^ ")]")) handle P.SyntaxError _ => ~1
+      val () = checkInt "bare word on the right" (3, hits "@.category==fiction")
+      val () = checkInt "bare word on the left" (3, hits "fiction == @.category")
+      val () = checkInt "bare word with !=" (1, hits "@.category!=fiction")
+      val () = checkInt "quoted literal alone" (4, hits "'x'")
+      val () = checkInt "+10" (2, hits "@.price<+10")
+      val () = checkInt "010" (2, hits "@.price<010")
+      val () = checkInt "10." (2, hits "@.price<10.")
+      val () = checkInt ".5" (4, hits "@.price>.5")
+      val () = checkInt "-.5" (4, hits "@.price>-.5")
+      val () = checkInt "8.95" (1, hits "@.price==8.95")
+      val () = checkInt "895e-2" (1, hits "@.price==895e-2")
+      val () = checkInt "1e999 is above every price" (4, hits "@.price<1e999")
+      val () = checkInt "-1e999 is below every price" (4, hits "@.price>-1e999")
+      val () = checkInt "exponent too large for an int" (4, hits "@.price<1e99999999999999999999")
+      val () = checkInt "exponent too small for an int" (4, hits "@.price>1e-99999999999999999999")
+      val () = check "[+1] and [+0:+2]"
+                 ((length (q "$.store.book[+1]") = 1 andalso length (q "$.store.book[+0:+2]") = 2)
+                  handle P.SyntaxError _ => false)
+
+      (* ---------- numbers ---------- *)
+      val () = section "numeric comparison is exact"
+      fun ints s js = List.map (fn J.JInt n => n | _ => ~1) (P.query s (parse js))
+      val () = check "2^53 + 1 differs from 2^53"
+                 (ints "$[?(@==9007199254740992)]" "[9007199254740993]" = [])
+      val () = check "2^53 + 1 is greater than 2^53"
+                 (ints "$[?(@>9007199254740992)]" "[9007199254740993]" = [9007199254740993])
+      val () = check "2^53 + 1 differs from the real 2^53"
+                 (ints "$[?(@==9007199254740992.0)]" "[9007199254740993, 9007199254740992]"
+                  = [9007199254740992])
+      val () = check "30-digit integers differing in the last digit"
+                 (null (P.query "$.events[?(@.ts==123456789012345678901234567891)].id" bigDoc))
+      val () = check "integers against a fraction"
+                 (ints "$[?(@<1.5)]" "[1, 2, 0, -2]" = [1, 0, ~2])
+      val () = check "integers against a negative fraction"
+                 (ints "$[?(@>-1.5)]" "[-1, -2, 0]" = [~1, 0])
+      val () = check "reals against an integer"
+                 (length (P.query "$[?(@>=1)]" (parse "[1.0, 0.5, 1.5, -1.5, 1e300]")) = 3)
+      val () = check "1 equals 1.0" (ints "$[?(@==1.0)]" "[1, 2]" = [1])
+      val nanDoc = J.JArr [J.JReal (Real.posInf - Real.posInf)]
+      fun nanHits s = length (P.query s nanDoc) handle _ => ~1
+      val () = Harness.checkIntList "NaN: < <= > >= == are false, != is true"
+                 ([0, 0, 0, 0, 0, 1],
+                  List.map (fn c => nanHits ("$[?(@" ^ c ^ "1.5)]"))
+                    ["<", "<=", ">", ">=", "==", "!="])
+      val () = checkInt "NaN against an integer" (0, nanHits "$[?(@<1)]")
+      val infDoc = J.JArr [J.JReal Real.posInf, J.JReal Real.negInf]
+      val () = checkInt "infinity against an integer" (1, length (P.query "$[?(@>1)]" infDoc))
+
+      (* ---------- slices ---------- *)
+      val () = section "slices with extreme steps"
+      fun picks s = (ints s "[0, 1, 2, 3]") handle _ => [~99]
+      val () = check "[1:4:2147483647]" (picks "$[1:4:2147483647]" = [1])
+      val () = check "[3:0:-2147483648]" (picks "$[3:0:-2147483648]" = [3])
+      val () = check "[::3] and [::4]" (picks "$[::3]" = [0, 3] andalso picks "$[::4]" = [0])
+      val () = check "[::-1]" (picks "$[::-1]" = [3, 2, 1, 0])
+      val () = check "[::-3] and [::-4]" (picks "$[::-3]" = [3, 0] andalso picks "$[::-4]" = [3])
+      val () = check "[3:0:-1] excludes the end" (picks "$[3:0:-1]" = [3, 2, 1])
+      val () = check "[::0] is empty" (picks "$[::0]" = [])
+
+      (* ---------- strings and names ---------- *)
+      val () = section "quoted strings and non-ASCII names"
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = check "2^63 written as a real equals 2^63"
+                 (ints "$[?(@==9223372036854775808.0)]" "[9223372036854775808, 4611686018427387904]"
+                  = [9223372036854775808])
+      fun member (k, path) =
+          check ("member by " ^ path)
+            ((case P.query path (J.JObj [("other", J.JNull), (k, J.JInt 7)]) of
+                  [J.JInt n] => n = 7
+                | _ => false) handle _ => false)
+      val () = member ("it's", "$['it\\'s']")
+      val () = member ("say \"x\"", "$[\"say \\\"x\\\"\"]")
+      val () = member ("it's", "$[\"it's\"]")
+      val () = member ("a\\b", "$['a\\\\b']")
+      val () = member ("a/b", "$['a\\/b']")
+      val () = member ("\008\012\010\013\009", "$['\\b\\f\\n\\r\\t']")
+      val () = member ("A", "$['\\u0041']")
+      val () = member ("\195\169", "$['\\u00e9']")
+      val () = member ("\226\130\172", "$['\\u20AC']")
+      val () = member ("\240\159\152\128", "$['\\ud83d\\uDE00']")
+      val () = member ("a]b", "$['a]b']")
+      val () = member ("caf\195\169", "$.caf\195\169")
+      val () = member ("caf\195\169", "$..caf\195\169")
+      val () = member ("caf\195\169", "$['caf\195\169']")
+      val () = rejects "$['\\x']"
+      val () = rejects "$['\\\"']"
+      val () = rejects "$['\\u12']"
+      val () = rejects "$['\\u12g4']"
+      val () = rejects "$['\\ud83d']"
+      val () = rejects "$['\\ud83dx']"
+      val () = rejects "$['\\ude00']"
+      val () = rejects "$['\\ud83d\\u0041']"
+      val () = rejects "$['abc\\'"
+      val () = rejects "$['abc\\']"
+      val parenDoc = parse "[{\"s\": \")\"}, {\"s\": \"(\"}, {\"s\": \"'\"}, {\"s)\": 1}]"
+      fun parenHits s = length (P.query s parenDoc) handle _ => ~1
+      val () = checkInt "')' in a filter string" (1, parenHits "$[?(@.s==')')]")
+      val () = checkInt "'(' in a filter string" (1, parenHits "$[?(@.s=='(')]")
+      val () = checkInt "escaped quote in a filter string" (1, parenHits "$[?(@.s=='\\'')]")
+      val () = checkInt "')' in a filter name" (1, parenHits "$[?(@['s)']==1)]")
+      val () = check "non-ASCII name in a filter"
+                 (length (P.query "$[?(@.\195\169==1)]" (parse "[{\"\195\169\": 1}, {}]")) = 1
+                  handle _ => false)
     in
       Harness.run ()
     end

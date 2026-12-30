@@ -50,9 +50,10 @@ struct
   fun trim s =
       implode (rev (dropSpaces (rev (dropSpaces (explode s)))))
 
-  (* Member-name characters in dotted form: letters, digits, '_' and '-'. *)
+  (* Member-name characters in dotted form: letters, digits, '_', '-' and every
+     byte of a non-ASCII UTF-8 character. *)
   fun isNameChar c =
-      Char.isAlphaNum c orelse c = #"_" orelse c = #"-"
+      Char.isAlphaNum c orelse c = #"_" orelse c = #"-" orelse ord c >= 128
 
   fun takeName cs =
       let
@@ -62,21 +63,27 @@ struct
           | go [] acc = (implode (rev acc), [])
       in go cs [] end
 
-  (* Parse an integer literal with an optional leading '-' (JSONPath uses '-1';
-     SML's Int.fromString wants '~1'). *)
+  (* Parse an integer literal with an optional leading '-' or '+' (JSONPath uses
+     '-1'; SML's Int.fromString wants '~1'). *)
   fun strToInt s =
       let
-        val t = trim s
-        val sml = String.translate (fn #"-" => "~" | c => str c) t
+        fun bad () = raise SyntaxError ("expected an integer, got: " ^ s)
+        val (sign, digits) = case explode (trim s) of
+                                 #"-" :: cs => ("~", cs)
+                               | #"+" :: cs => ("", cs)
+                               | cs => ("", cs)
+        (* `IntInf.fromString` alone would accept any text after the digits *)
+        val () = if not (null digits) andalso List.all Char.isDigit digits
+                 then () else bad ()
       in
         (* Parse via `IntInf` and bound to the portable signed-32-bit range so
            an oversized index/bound is rejected identically on both compilers
            rather than raising `Overflow` under MLton's 32-bit `int`. *)
-        case IntInf.fromString sml of
+        case IntInf.fromString (sign ^ implode digits) of
             SOME n => if n >= ~2147483648 andalso n <= 2147483647
                       then IntInf.toInt n
                       else raise SyntaxError ("integer out of range: " ^ s)
-          | NONE => raise SyntaxError ("expected an integer, got: " ^ s)
+          | NONE => bad ()
       end
 
   (* Read up to (and consuming) the first `ch`; raise if it is absent. *)
@@ -87,18 +94,65 @@ struct
           | go [] _ = raise SyntaxError ("expected '" ^ str ch ^ "'")
       in go cs [] end
 
-  (* Read a balanced-parenthesis body; `cs` is positioned just after the
-     opening '('. Returns the inner text and the input after the matching ')'. *)
-  fun readParen cs =
+  fun utf8 n =
+      let fun tail k = chr (128 + (n div k) mod 64)
+      in
+        implode
+          (if n < 0x80 then [chr n]
+           else if n < 0x800 then [chr (192 + n div 64), tail 1]
+           else if n < 0x10000 then [chr (224 + n div 4096), tail 64, tail 1]
+           else [chr (240 + n div 262144), tail 4096, tail 64, tail 1])
+      end
+
+  (* Four hex digits: their value and the rest of the input. *)
+  fun hex4 (a :: b :: c :: d :: rest) =
+        let
+          fun digit ch =
+              if Char.isDigit ch then ord ch - ord #"0"
+              else if Char.isHexDigit ch then ord (Char.toLower ch) - ord #"a" + 10
+              else raise SyntaxError "malformed \\u escape"
+        in (((digit a * 16 + digit b) * 16 + digit c) * 16 + digit d, rest) end
+    | hex4 _ = raise SyntaxError "malformed \\u escape"
+
+  fun unicodeEscape cs =
+      let val (n, rest) = hex4 cs
+      in
+        if n < 0xD800 orelse n > 0xDFFF then (utf8 n, rest)
+        else
+          case (n < 0xDC00, rest) of
+              (true, #"\\" :: #"u" :: rest1) =>
+                let val (m, rest2) = hex4 rest1
+                in if m >= 0xDC00 andalso m <= 0xDFFF
+                   then (utf8 (0x10000 + (n - 0xD800) * 1024 + (m - 0xDC00)), rest2)
+                   else raise SyntaxError "lone surrogate in \\u escape"
+                end
+            | _ => raise SyntaxError "lone surrogate in \\u escape"
+      end
+
+  (* Read a string literal up to (and consuming) its closing `quote`; `cs` is
+     positioned just after the opening one. Decodes the escapes of RFC 9535
+     section 2.3.1.1: \b \f \n \r \t \/ \\ \uXXXX and the escaped quote. *)
+  fun scanString quote cs =
       let
-        fun go (c :: rest) depth acc =
-              if c = #"(" then go rest (depth + 1) (c :: acc)
-              else if c = #")" then
-                (if depth = 0 then (implode (rev acc), rest)
-                 else go rest (depth - 1) (c :: acc))
-              else go rest depth (c :: acc)
-          | go [] _ _ = raise SyntaxError "unbalanced parentheses in filter"
-      in go cs 0 [] end
+        fun go (#"\\" :: c :: rest) acc =
+              if c = quote then go rest (str c :: acc)
+              else
+                (case c of
+                     #"b" => go rest ("\b" :: acc)
+                   | #"f" => go rest ("\f" :: acc)
+                   | #"n" => go rest ("\n" :: acc)
+                   | #"r" => go rest ("\r" :: acc)
+                   | #"t" => go rest ("\t" :: acc)
+                   | #"/" => go rest ("/" :: acc)
+                   | #"\\" => go rest ("\\" :: acc)
+                   | #"u" => let val (s, rest1) = unicodeEscape rest
+                             in go rest1 (s :: acc) end
+                   | _ => raise SyntaxError ("unknown escape: \\" ^ str c))
+          | go (c :: rest) acc =
+              if c = quote then (String.concat (rev acc), rest)
+              else go rest (str c :: acc)
+          | go [] _ = raise SyntaxError ("expected '" ^ str quote ^ "'")
+      in go cs [] end
 
   fun expectClose cs =
       case dropSpaces cs of
@@ -118,10 +172,10 @@ struct
             let val rest1 = dropSpaces rest
             in case rest1 of
                    #"'" :: r =>
-                     let val (nm, r2) = readUntil #"'" r
+                     let val (nm, r2) = scanString #"'" r
                      in parseRel (expectClose r2) (RName nm :: acc) end
                  | #"\"" :: r =>
-                     let val (nm, r2) = readUntil #"\"" r
+                     let val (nm, r2) = scanString #"\"" r
                      in parseRel (expectClose r2) (RName nm :: acc) end
                  | _ =>
                      let val (body, r2) = readUntil #"]" rest1
@@ -129,7 +183,82 @@ struct
             end
         | _ => (rev acc, cs)
 
-  (* a number / true / false / null / bare token literal *)
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
+  (* A number token, or NONE. Besides JSON numbers this takes a leading '+',
+     leading zeros, and a '.' with digits on one side only. Integers of any size
+     stay exact; a value beyond the range of `real` reads as an infinity. *)
+  fun parseNumber tok =
+      let
+        fun digits cs =
+            let fun go (c :: rest) acc =
+                      if Char.isDigit c then go rest (c :: acc) else (rev acc, c :: rest)
+                  | go [] acc = (rev acc, [])
+            in go cs [] end
+        fun sign (#"-" :: cs) = ("~", cs)
+          | sign (#"+" :: cs) = ("", cs)
+          | sign cs = ("", cs)
+        val (sgn, cs1) = sign (explode tok)
+        val (ip, cs2) = digits cs1
+        val (dot, (fp, cs3)) = case cs2 of
+                                   #"." :: cs => (true, digits cs)
+                                 | _ => (false, ([], cs2))
+        val whole = if null ip then "0" else implode ip
+        (* Poly/ML 5.7.1 raises Overflow from Real.fromString when the exponent
+           does not fit an `int`; nine digits are already far out of range. *)
+        fun cap (#"0" :: (rest as _ :: _)) = cap rest
+          | cap ds = if length ds > 9 then "999999999" else implode ds
+        fun real ep =
+            Option.map JReal
+              (realFromString
+                 (sgn ^ whole ^ (if null fp then "" else "." ^ implode fp) ^ ep))
+      in
+        if null ip andalso null fp then NONE
+        else
+          case cs3 of
+              [] => if dot then real "e0"
+                    else Option.map JInt (IntInf.fromString (sgn ^ whole))
+            | c :: cs =>
+                if c <> #"e" andalso c <> #"E" then NONE
+                else
+                  let val (esgn, cs4) = sign cs
+                  in case digits cs4 of
+                         (ds as _ :: _, []) => real ("e" ^ esgn ^ cap ds)
+                       | _ => NONE
+                  end
+      end
+
+  (* A bare word, as in `@.category==fiction`, stands for that string. *)
+  fun isWord tok =
+      case explode tok of
+          [] => false
+        | c :: cs =>
+            isNameChar c andalso not (Char.isDigit c) andalso c <> #"-"
+            andalso List.all (fn c => isNameChar c orelse c = #".") cs
+
+  (* a number / true / false / null / bare word literal *)
   fun parseLiteral cs =
       let
         fun stop c =
@@ -139,25 +268,16 @@ struct
               if stop c then (implode (rev acc), c :: rest)
               else go rest (c :: acc)
           | go [] acc = (implode (rev acc), [])
-        val (raw, rest) = go cs []
-        val tok = trim raw
-        val sml = String.translate (fn #"-" => "~" | c => str c) tok
-        val isRealLit =
-            List.exists (fn c => c = #"." orelse c = #"e" orelse c = #"E")
-                        (explode tok)
+        val (tok, rest) = go cs []
         val lit =
             if tok = "true" then JBool true
             else if tok = "false" then JBool false
             else if tok = "null" then JNull
-            else if isRealLit then
-              (case Real.fromString sml of SOME r => JReal r | NONE => JStr tok)
+            else if isWord tok then JStr tok
             else
-              (* `JInt` carries an `IntInf.int` (arbitrary precision), so we parse
-                 the integer literal with `IntInf.fromString`. This is lossless
-                 for any size and never raises `Overflow` -- a plain
-                 `Int.fromString` would overflow under MLton's fixed-width
-                 default `int` (32-bit) on a literal past ~2^31. *)
-              (case IntInf.fromString sml of SOME n => JInt n | NONE => JStr tok)
+              case parseNumber tok of
+                  SOME n => n
+                | NONE => raise SyntaxError ("filter: expected a value, got: " ^ tok)
       in (OpLit lit, rest) end
 
   fun parseOperand cs =
@@ -166,9 +286,9 @@ struct
             let val (rs, rest2) = parseRel rest []
             in (OpPath rs, rest2) end
         | #"'" :: rest =>
-            let val (s, r) = readUntil #"'" rest in (OpLit (JStr s), r) end
+            let val (s, r) = scanString #"'" rest in (OpLit (JStr s), r) end
         | #"\"" :: rest =>
-            let val (s, r) = readUntil #"\"" rest in (OpLit (JStr s), r) end
+            let val (s, r) = scanString #"\"" rest in (OpLit (JStr s), r) end
         | _ => parseLiteral cs
 
   fun parseOp cs =
@@ -181,17 +301,31 @@ struct
         | #">" :: r => SOME (Gt, r)
         | _ => NONE
 
-  fun parseFilter body =
+  (* `cs` is positioned just after the opening '('. Returns the filter and the
+     input after the matching ')'. *)
+  fun parseFilter cs =
       let
-        val cs = dropSpaces (explode body)
-        val (left, cs1) = parseOperand cs
-        val cs1' = dropSpaces cs1
+        fun close cs =
+            case dropSpaces cs of
+                #")" :: r => r
+              | [] => raise SyntaxError "unbalanced parentheses in filter"
+              | c :: _ =>
+                  raise SyntaxError ("unexpected character '" ^ str c ^ "' in filter")
+        val start = dropSpaces cs
+        val (left, cs1) = parseOperand start
+        (* a bare word is an operand of a comparison, not a test by itself *)
+        fun checkTest () =
+            case (left, start) of
+                (OpLit (JStr s), c :: _) =>
+                  if c = #"'" orelse c = #"\"" then ()
+                  else raise SyntaxError ("filter: bare word without a comparison: " ^ s)
+              | _ => ()
       in
-        case parseOp cs1' of
-            NONE => FExists left
+        case parseOp (dropSpaces cs1) of
+            NONE => (checkTest (); (FExists left, close cs1))
           | SOME (operator, cs2) =>
-              let val (right, _) = parseOperand (dropSpaces cs2)
-              in FCmp (left, operator, right) end
+              let val (right, cs3) = parseOperand (dropSpaces cs2)
+              in (FCmp (left, operator, right), close cs3) end
       end
 
   (* ================= bracket / step parsing ================= *)
@@ -215,14 +349,13 @@ struct
               val rest1 = case dropSpaces rest of
                               #"(" :: r => r
                             | _ => raise SyntaxError "filter: expected '(' after '?'"
-              val (body, rest2) = readParen rest1
-              val rest3 = expectClose rest2
-            in (Filter (parseFilter body), rest3) end
+              val (filt, rest2) = parseFilter rest1
+            in (Filter filt, expectClose rest2) end
         | #"'" :: rest =>
-            let val (nm, r) = readUntil #"'" rest
+            let val (nm, r) = scanString #"'" rest
             in (Name nm, expectClose r) end
         | #"\"" :: rest =>
-            let val (nm, r) = readUntil #"\"" rest
+            let val (nm, r) = scanString #"\"" rest
             in (Name nm, expectClose r) end
         | #"*" :: rest => (Wildcard, expectClose rest)
         | other =>
@@ -296,8 +429,10 @@ struct
           let
             val start = case aOpt of NONE => 0 | SOME a => clamp 0 n (adj a)
             val stop  = case bOpt of NONE => n | SOME b => clamp 0 n (adj b)
-            fun loop i acc = if i < stop then loop (i + step) (i :: acc)
-                             else rev acc
+            (* compare before adding: i + step may not fit an `int` *)
+            fun loop i acc = if i >= stop then rev acc
+                             else if step >= stop - i then rev (i :: acc)
+                             else loop (i + step) (i :: acc)
           in loop start [] end
         else
           let
@@ -305,8 +440,9 @@ struct
                                    | SOME a => clamp (~1) (n - 1) (adj a)
             val stop  = case bOpt of NONE => ~1
                                    | SOME b => clamp (~1) (n - 1) (adj b)
-            fun loop i acc = if i > stop then loop (i + step) (i :: acc)
-                             else rev acc
+            fun loop i acc = if i <= stop then rev acc
+                             else if step <= stop - i then rev (i :: acc)
+                             else loop (i + step) (i :: acc)
           in loop start [] end
       end
 
@@ -323,27 +459,38 @@ struct
                            | NONE => [])
            | _ => [])
 
-  (* `n` is an `IntInf.int` (= `LargeInt.int`), so widen it to `real` with
-     `Real.fromLargeInt` rather than `Real.fromInt`. *)
-  fun toNum (JInt n) = SOME (Real.fromLargeInt n)
-    | toNum (JReal r) = SOME r
-    | toNum _ = NONE
+  (* Exact comparison of an integer with a real; NONE for NaN. *)
+  fun cmpIntReal (n, r) =
+      if Real.isNan r then NONE
+      else if not (Real.isFinite r) then SOME (if r > 0.0 then LESS else GREATER)
+      else
+        let val f = Real.realFloor r
+        in case IntInf.compare (n, Real.toLargeInt IEEEReal.TO_NEGINF f) of
+               EQUAL => SOME (if r > f then LESS else EQUAL)
+             | ord => SOME ord
+        end
+
+  fun flip LESS = GREATER
+    | flip GREATER = LESS
+    | flip EQUAL = EQUAL
+
+  (* NONE when the two values have no order: different types, or a NaN. *)
+  fun valOrd (a, b) =
+      case (a, b) of
+          (JInt x, JInt y) => SOME (IntInf.compare (x, y))
+        | (JInt x, JReal y) => cmpIntReal (x, y)
+        | (JReal x, JInt y) => Option.map flip (cmpIntReal (y, x))
+        | (JReal x, JReal y) =>
+            if Real.isNan x orelse Real.isNan y then NONE
+            else SOME (Real.compare (x, y))
+        | (JStr x, JStr y) => SOME (String.compare (x, y))
+        | _ => NONE
 
   fun valEq (a, b) =
-      case (toNum a, toNum b) of
-          (SOME x, SOME y) => Real.== (x, y)
-        | _ => (case (a, b) of
-                    (JStr x, JStr y) => x = y
-                  | (JBool x, JBool y) => x = y
-                  | (JNull, JNull) => true
-                  | _ => false)
-
-  fun valOrd (a, b) =
-      case (toNum a, toNum b) of
-          (SOME x, SOME y) => SOME (Real.compare (x, y))
-        | _ => (case (a, b) of
-                    (JStr x, JStr y) => SOME (String.compare (x, y))
-                  | _ => NONE)
+      case (a, b) of
+          (JBool x, JBool y) => x = y
+        | (JNull, JNull) => true
+        | _ => valOrd (a, b) = SOME EQUAL
 
   fun evalSingle (OpLit j) _ = SOME j
     | evalSingle (OpPath rs) node =

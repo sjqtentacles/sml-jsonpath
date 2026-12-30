@@ -12,7 +12,7 @@ dependencies, and **deterministic** — byte-identical under both
 
 ## Status
 
-- 38 assertions, green on MLton and Poly/ML.
+- 132 assertions, green on MLton and Poly/ML.
 - Anchored on the canonical JSONPath "bookstore" document and consensus queries.
 - Integers are arbitrary precision (`JInt` carries an `IntInf.int`): a large
   literal is selected losslessly and identically under MLton (fixed-width
@@ -36,7 +36,11 @@ Filter predicates compare a relative path (`@`, `@.field`, `@['field']`,
 `@[n]`, and dotted/bracketed chains) or a literal (number, `'string'`/`"string"`,
 `true`, `false`, `null`) with `==`, `!=`, `<`, `<=`, `>`, `>=`. A bare relative
 path — e.g. `?(@.isbn)` — is an **existence** test. Numeric comparisons coerce
-`JInt`/`JReal`; string comparisons are lexicographic.
+`JInt`/`JReal` and are exact; string comparisons are lexicographic. Anything else
+inside a filter (`&&`, `!`, `$`) is a `SyntaxError`. Quoted names and strings take
+the RFC 9535 escapes (`\n`, `\\`, `\u00e9`, the enclosing quote, ...). Beyond RFC
+9535, a bare word compared with a path (`@.category==fiction`) stands for that
+string, and numbers may be written `+1`, `01`, `.5` or `5.`.
 
 ## Install
 
